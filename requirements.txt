@@ -1,10 +1,12 @@
-streamlit
 langchain
 langchain-community
-chromadb
-huggingface_hub
-sentence-transformers
+langchain-google-genai
+langchain-huggingface
+langchain-core
+faiss-cpu
+streamlit
 pypdf
+sentence-transformers
 transformers
 torch
-accelerate
+python-dotenv
