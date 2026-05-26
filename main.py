@@ -1,13 +1,17 @@
 import os
+from dotenv import load_dotenv
+from langchain_community.vectorstores import FAISS
+from langchain_google_genai import ChatGoogleGenerativeAI
 import streamlit as st
-from langchain.prompts import PromptTemplate
-from langchain.chains import RetrievalQA
+from langchain_core.prompts import PromptTemplate
 from langchain_community.document_loaders import PyPDFLoader, TextLoader
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain_huggingface import HuggingFaceEmbeddings, HuggingFacePipeline
-from langchain_chroma import Chroma
-from transformers import pipeline
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_core.runnables import RunnableParallel, RunnablePassthrough, RunnableLambda
+from langchain_core.output_parsers import StrOutputParser
+from langchain_huggingface import HuggingFaceEmbeddings
 
+# Load API key from .env
+load_dotenv()
 
 # Streamlit UI
 st.set_page_config(page_title="📘 Explainer", page_icon="📘", layout="centered")
@@ -34,41 +38,58 @@ if uploaded_file:
 
     # Embeddings and Vector DB
     embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
-    vectorstore = Chroma.from_documents(docs, embeddings)
-    
-    # HuggingFace QnA model
-    model_name = "google/flan-t5-base" 
-    qa_pipeline = pipeline("text2text-generation", model=model_name, max_new_tokens=256)
-    llm = HuggingFacePipeline(pipeline=qa_pipeline)
+    vector_store = FAISS.from_documents(docs, embedding=embeddings)
+    retriever = vector_store.as_retriever(search_type="mmr", search_kwargs={"k": 5, "fetch_k": 20})
 
+    # Gemini LLM — picks up GOOGLE_API_KEY automatically from environment
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        temperature=0.5,
+        google_api_key=st.secrets["GOOGLE_API_KEY"]
+    )
 
-    # Custom prompt for cleaner answers(thanks gpt)
+    # Custom prompt
+    prompt = PromptTemplate.from_template("""
+    You are a careful AI assistant answering questions about a document.
 
-    template = """
-    You are a helpful assistant. Use the following context to answer the question.
-    If the answer is not in the document, say "I could not find that in the document."
+    Use the provided context as the PRIMARY source of truth.
+
+    Rules:
+    - If the answer is clearly present in the context, answer using the context.
+    - If the context is partially related, combine it carefully with general knowledge.
+    - If the context does NOT contain enough information, say:
+      "The document does not provide enough information about this."
+    - Never invent details about the document.
+    - Never claim the document mentioned something unless it appears in the context.
+    - Keep answers concise and factual.
 
     Context:
     {context}
 
-    Question: {question}
+    Question:
+    {question}
 
     Answer:
-    """
-    qa_prompt = PromptTemplate(template=template, input_variables=["context", "question"])
+    """)
 
-    qa_chain = RetrievalQA.from_chain_type(
-        llm=llm,
-        retriever=vectorstore.as_retriever(),
-        chain_type_kwargs={"prompt": qa_prompt}
+    def format_docs(context):
+        return "\n\n".join(doc.page_content for doc in context)
+
+    chain = (
+        RunnableParallel(
+            context=retriever | RunnableLambda(format_docs),
+            question=RunnablePassthrough(),
+        )
+        | prompt
+        | llm
+        | StrOutputParser()
     )
 
-
-    # for query 
-    query = st.text_input("Ask question:")
+    # Query input
+    query = st.text_input("Ask a question:")
 
     if query:
         with st.spinner("Thinking..."):
-            response = qa_chain.run(query)
+            response = chain.invoke(query)
         st.markdown("**Result:**")
         st.write(response)
